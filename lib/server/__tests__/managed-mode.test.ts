@@ -153,12 +153,37 @@ describe('resolve-model managed mode', () => {
     expect(result.apiKey).toBe('client-header-key');
   });
 
-  test('managed: client modelString is overridden by DEFAULT_MODEL', async () => {
+  test('managed: client modelString with DIFFERENT provider is overridden by DEFAULT_MODEL', async () => {
     process.env.MANAGED_PROVIDER_MODE = '1';
     process.env.DEFAULT_MODEL = 'openai:llm';
     const { resolveModel } = await loadResolveModel();
 
-    const result = resolveModel({ modelString: 'openai:gpt-5.2' });
+    // anthropic:claude has a different providerId than openai → reject.
+    const result = resolveModel({ modelString: 'anthropic:claude-opus' });
+
+    expect(result.modelString).toBe('openai:llm');
+  });
+
+  test('managed: client modelString with SAME provider as DEFAULT_MODEL is accepted', async () => {
+    // Regression guard for osvaivai model_router integration: the client may
+    // request a different alias (e.g. "openai:llm-flash") backed by the same
+    // openai-compatible gateway as DEFAULT_MODEL. apiKey/baseUrl are still
+    // server-controlled, so this is safe.
+    process.env.MANAGED_PROVIDER_MODE = '1';
+    process.env.DEFAULT_MODEL = 'openai:llm';
+    const { resolveModel } = await loadResolveModel();
+
+    const result = resolveModel({ modelString: 'openai:llm-flash' });
+
+    expect(result.modelString).toBe('openai:llm-flash');
+  });
+
+  test('managed: client modelString equal to DEFAULT_MODEL is a no-op pass-through', async () => {
+    process.env.MANAGED_PROVIDER_MODE = '1';
+    process.env.DEFAULT_MODEL = 'openai:llm';
+    const { resolveModel } = await loadResolveModel();
+
+    const result = resolveModel({ modelString: 'openai:llm' });
 
     expect(result.modelString).toBe('openai:llm');
   });

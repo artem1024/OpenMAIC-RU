@@ -37,18 +37,43 @@ export function resolveModel(params: {
   const managed = isManagedProviderMode();
   const serverDefault = process.env.DEFAULT_MODEL || '';
 
-  // In managed mode, ignore client-supplied model — the server's DEFAULT_MODEL
-  // is authoritative. This prevents a stale client-state (e.g. "gpt-5.2")
-  // from reaching the proxy with a model name the ai-gateway does not expose.
+  // In managed mode, restrict client-supplied model:
+  //   * If client did not supply a model → use serverDefault.
+  //   * If client supplied a model with the SAME providerId as serverDefault →
+  //     allow it (e.g. server uses "openai:llm" and client requests
+  //     "openai:llm-flash" — both go through the same server-configured
+  //     openai-compatible endpoint, so apiKey/baseUrl are not affected).
+  //     This is the route used by osvaivai's model_router (backend/app/services/
+  //     model_router.py) to switch between Gemini 3.1 Pro / 3.5 Flash / 3 Flash
+  //     aliases that all live behind the same LiteLLM gateway.
+  //   * If client supplied a model with a DIFFERENT providerId → reject and
+  //     fall back to serverDefault. Switching providerId would require
+  //     server-configured credentials for that other provider, which managed
+  //     mode does not expose to the client.
   let modelString: string;
   if (managed && serverDefault) {
-    if (params.modelString && params.modelString !== serverDefault) {
-      log.warn('Client model overridden in managed mode', {
-        clientModel: params.modelString,
-        serverDefault,
-      });
+    const clientModel = params.modelString;
+    if (clientModel && clientModel !== serverDefault) {
+      const clientProvider = parseModelString(clientModel).providerId;
+      const serverProvider = parseModelString(serverDefault).providerId;
+      if (clientProvider === serverProvider) {
+        log.info('Client model accepted in managed mode (same provider)', {
+          clientModel,
+          serverDefault,
+        });
+        modelString = clientModel;
+      } else {
+        log.warn('Client model overridden in managed mode (different provider)', {
+          clientModel,
+          serverDefault,
+          clientProvider,
+          serverProvider,
+        });
+        modelString = serverDefault;
+      }
+    } else {
+      modelString = serverDefault;
     }
-    modelString = serverDefault;
   } else {
     modelString = params.modelString || serverDefault || 'gpt-4o-mini';
   }
