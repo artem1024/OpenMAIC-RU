@@ -7,7 +7,12 @@
 
 import type { NextRequest } from 'next/server';
 import { getModel, parseModelString, type ModelWithInfo } from '@/lib/ai/providers';
-import { resolveApiKey, resolveBaseUrl, resolveProxy } from '@/lib/server/provider-config';
+import {
+  resolveApiKey,
+  resolveBaseUrl,
+  resolveProxy,
+  getServerProviders,
+} from '@/lib/server/provider-config';
 import { validateUrlForSSRFSync } from '@/lib/server/ssrf-guard';
 import { isManagedProviderMode, logManagedModeBypass } from '@/lib/server/managed-mode';
 import { createLogger } from '@/lib/logger';
@@ -57,11 +62,27 @@ export function resolveModel(params: {
       const clientProvider = parseModelString(clientModel).providerId;
       const serverProvider = parseModelString(serverDefault).providerId;
       if (clientProvider === serverProvider) {
-        log.info('Client model accepted in managed mode (same provider)', {
-          clientModel,
-          serverDefault,
-        });
-        modelString = clientModel;
+        // Same provider, but if the server publishes a model allow-list for it,
+        // the client model must be in that list. Otherwise the alias may not
+        // exist in the upstream gateway (e.g. stale "openai:gpt-5.2" persisted
+        // in a browser when the gateway only knows "llm"/"llm-flash"), which
+        // would 500 the route. Coerce unknown aliases to serverDefault.
+        const allowed = getServerProviders()[serverProvider]?.models;
+        const clientModelId = parseModelString(clientModel).modelId;
+        if (allowed?.length && !allowed.includes(clientModelId)) {
+          log.warn('Client model not in server allow-list, coercing to default', {
+            clientModel,
+            serverDefault,
+            allowed,
+          });
+          modelString = serverDefault;
+        } else {
+          log.info('Client model accepted in managed mode (same provider)', {
+            clientModel,
+            serverDefault,
+          });
+          modelString = clientModel;
+        }
       } else {
         log.warn('Client model overridden in managed mode (different provider)', {
           clientModel,

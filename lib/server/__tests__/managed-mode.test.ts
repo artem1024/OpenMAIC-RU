@@ -25,6 +25,13 @@ vi.mock('@/lib/server/provider-config', () => ({
   resolveApiKey: (_pid: string, fallback: string) => fallback || 'server-key-from-env',
   resolveBaseUrl: (_pid: string, _fb?: string) => 'https://server-base.example.com',
   resolveProxy: () => undefined,
+  // Allow-list driven by TEST_ALLOWED_MODELS env so individual tests can opt in.
+  getServerProviders: () => {
+    const models = process.env.TEST_ALLOWED_MODELS
+      ? process.env.TEST_ALLOWED_MODELS.split(',')
+      : undefined;
+    return { openai: models ? { models } : {} };
+  },
 }));
 
 vi.mock('@/lib/server/ssrf-guard', () => ({
@@ -171,6 +178,31 @@ describe('resolve-model managed mode', () => {
     // server-controlled, so this is safe.
     process.env.MANAGED_PROVIDER_MODE = '1';
     process.env.DEFAULT_MODEL = 'openai:llm';
+    const { resolveModel } = await loadResolveModel();
+
+    const result = resolveModel({ modelString: 'openai:llm-flash' });
+
+    expect(result.modelString).toBe('openai:llm-flash');
+  });
+
+  test('managed: same-provider model NOT in server allow-list is coerced to DEFAULT_MODEL', async () => {
+    // Regression guard for the gpt-5.2 bug: a stale client model that shares the
+    // provider but is absent from the server allow-list must fall back to the
+    // server default instead of being passed through to a gateway that lacks it.
+    process.env.MANAGED_PROVIDER_MODE = '1';
+    process.env.DEFAULT_MODEL = 'openai:llm';
+    process.env.TEST_ALLOWED_MODELS = 'llm,llm-flash';
+    const { resolveModel } = await loadResolveModel();
+
+    const result = resolveModel({ modelString: 'openai:gpt-5.2' });
+
+    expect(result.modelString).toBe('openai:llm');
+  });
+
+  test('managed: same-provider model IN server allow-list is accepted', async () => {
+    process.env.MANAGED_PROVIDER_MODE = '1';
+    process.env.DEFAULT_MODEL = 'openai:llm';
+    process.env.TEST_ALLOWED_MODELS = 'llm,llm-flash';
     const { resolveModel } = await loadResolveModel();
 
     const result = resolveModel({ modelString: 'openai:llm-flash' });
