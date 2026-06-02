@@ -764,6 +764,17 @@ export async function generateTTSForClassroom(
   // otherwise a stable "default" placeholder. Wave 2 may inject a real value.
   const configVersion = process.env.AI_GATEWAY_COMMIT?.trim() || 'default';
 
+  // Bounded concurrency for TTS synthesis. The downstream media-gateway
+  // enforces a global sliding-window RPM limit (TTS_RPM_LIMIT, ~20) and will
+  // return 429 if exceeded; staying a few under it (3 concurrent × ~4-8s/call)
+  // avoids retries while turning the previously fully-serial loop into a ~3x
+  // speedup. Configurable via TTS_GEN_CONCURRENCY (clamped 1..8, default 3).
+  const concurrency = (() => {
+    const raw = Number.parseInt(process.env.TTS_GEN_CONCURRENCY ?? '', 10);
+    if (!Number.isFinite(raw)) return 3;
+    return Math.min(8, Math.max(1, raw));
+  })();
+
   const runPass = async (providerId: TTSProviderId, isPrimary: boolean): Promise<void> => {
     const apiKey = resolveTTSApiKey(providerId);
     if (
@@ -780,6 +791,12 @@ export async function generateTTSForClassroom(
     const format =
       TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS]?.supportedFormats?.[0] || 'mp3';
 
+    // Phase 1 (synchronous): walk scenes in order, apply the partial-regen
+    // filter and textHash idempotency skip, and collect the speech actions
+    // that actually need synthesis. Doing the skip bookkeeping here (not in the
+    // concurrent phase) keeps `skipped[]` deterministic and ordered, and keeps
+    // the dedup via `skippedActionIds` straightforward.
+    const pending: SpeechAction[] = [];
     for (const scene of scenes) {
       if (!scene.actions) continue;
       scene.actions = splitLongSpeechActions(scene.actions, providerId);
@@ -787,7 +804,6 @@ export async function generateTTSForClassroom(
       for (const action of scene.actions) {
         if (action.type !== 'speech' || !(action as SpeechAction).text) continue;
         const speechAction = action as SpeechAction;
-        const audioId = `tts_${action.id}`;
 
         // Partial regen: skip actions outside the requested set.
         if (actionIdFilter && !actionIdFilter.has(action.id)) continue;
@@ -806,98 +822,128 @@ export async function generateTTSForClassroom(
           }
         }
 
-        let result;
-        if (providerId === 'gemini-tts') {
-          // Прямой вызов: пробрасываем classroom/action ids для наблюдаемости
-          // и allow_fallback=false — хотим видеть ошибку здесь, чтобы каскадно
-          // откатить весь classroom на secondary, а не получить edge-tts
-          // внутри Gemini-классрума (микс голосов).
-          result = await generateGeminiTTS(
-            {
-              providerId,
-              apiKey,
-              baseUrl: ttsBaseUrl,
-              voice,
-              speed: speechAction.speed,
-              speakerName: teacherName,
-            },
-            speechAction.text,
-            {
-              allowFallback: !isPrimary, // на secondary-проходе разрешаем внутренний fallback
-              classroomId,
-              actionId: action.id,
-            },
-          );
-        } else {
-          result = await generateTTS(
-            {
-              providerId,
-              apiKey,
-              baseUrl: ttsBaseUrl,
-              voice,
-              speed: speechAction.speed,
-              speakerName: teacherName,
-            },
-            speechAction.text,
-          );
-        }
-
-        // Versioned audio path: audio/{actionId}/v{NNN}.{format}.
-        // If the action already has TTS metadata (e.g. partial regen of an
-        // existing classroom), bump the version; otherwise start at v001.
-        const previousVersion = speechAction.tts?.currentVersion ?? 0;
-        const nextVersion = previousVersion + 1;
-        const outputFormat = (result.format || format).replace(/^\./u, '').toLowerCase();
-        const versionTag = formatVersionTag(nextVersion);
-        const relPath = `audio/${action.id}/${versionTag}.${outputFormat}`;
-        const absPath = path.join(audioDir, action.id, `${versionTag}.${outputFormat}`);
-        await ensureDir(path.dirname(absPath));
-        await fs.writeFile(absPath, result.audio);
-        const sha256 = computeBufferSha256(result.audio);
-        const contentType = contentTypeForExtension(outputFormat);
-
-        const audioUrl = mediaServingUrl(baseUrl, classroomId, relPath);
-        const generatedAt = new Date().toISOString();
-        const textHash = computeTextHash(speechAction.text);
-        const versionRecord: TTSVersionRecord = {
-          versionNo: nextVersion,
-          audioUrl,
-          textHash,
-          generatedAt,
-        };
-        const previousVersions = speechAction.tts?.versions ?? [];
-
-        speechAction.audioId = audioId;
-        speechAction.audioUrl = audioUrl;
-        const ttsMeta: TTSMetadata = {
-          schemaVersion: 1,
-          providerId,
-          model: voice, // The provider model is implicit; voice identifies the model variant.
-          voice,
-          format: outputFormat,
-          ...(typeof speechAction.speed === 'number' ? { speed: speechAction.speed } : {}),
-          ...(teacherName ? { speakerName: teacherName } : {}),
-          textHash,
-          configVersion,
-          generatedAt,
-          currentVersion: nextVersion,
-          versions: [...previousVersions, versionRecord],
-        };
-        speechAction.tts = ttsMeta;
-        generatedCount += 1;
-        usedProviderId = providerId;
-        regenerated.push({
-          actionId: action.id,
-          versionNo: nextVersion,
-          audioUrl,
-          textHash,
-          relativePath: relPath,
-          sha256,
-          contentType,
-        });
-        log.info(`Generated TTS [${providerId}]: ${relPath} (${result.audio.length} bytes)`);
+        pending.push(speechAction);
       }
     }
+
+    // Synthesize one speech action: TTS call + write file + mutate the action's
+    // TTS metadata + record stats. Each action mutates only its own
+    // SpeechAction and pushes exactly once to the shared arrays/counters. JS is
+    // single-threaded, so these shared-state updates are race-free even when
+    // many of these run concurrently (only the awaited I/O interleaves).
+    const synthesize = async (speechAction: SpeechAction): Promise<void> => {
+      const audioId = `tts_${speechAction.id}`;
+
+      let result;
+      if (providerId === 'gemini-tts') {
+        // Прямой вызов: пробрасываем classroom/action ids для наблюдаемости
+        // и allow_fallback=false — хотим видеть ошибку здесь, чтобы каскадно
+        // откатить весь classroom на secondary, а не получить edge-tts
+        // внутри Gemini-классрума (микс голосов).
+        result = await generateGeminiTTS(
+          {
+            providerId,
+            apiKey,
+            baseUrl: ttsBaseUrl,
+            voice,
+            speed: speechAction.speed,
+            speakerName: teacherName,
+          },
+          speechAction.text,
+          {
+            allowFallback: !isPrimary, // на secondary-проходе разрешаем внутренний fallback
+            classroomId,
+            actionId: speechAction.id,
+          },
+        );
+      } else {
+        result = await generateTTS(
+          {
+            providerId,
+            apiKey,
+            baseUrl: ttsBaseUrl,
+            voice,
+            speed: speechAction.speed,
+            speakerName: teacherName,
+          },
+          speechAction.text,
+        );
+      }
+
+      // Versioned audio path: audio/{actionId}/v{NNN}.{format}.
+      // If the action already has TTS metadata (e.g. partial regen of an
+      // existing classroom), bump the version; otherwise start at v001.
+      const previousVersion = speechAction.tts?.currentVersion ?? 0;
+      const nextVersion = previousVersion + 1;
+      const outputFormat = (result.format || format).replace(/^\./u, '').toLowerCase();
+      const versionTag = formatVersionTag(nextVersion);
+      const relPath = `audio/${speechAction.id}/${versionTag}.${outputFormat}`;
+      const absPath = path.join(audioDir, speechAction.id, `${versionTag}.${outputFormat}`);
+      await ensureDir(path.dirname(absPath));
+      await fs.writeFile(absPath, result.audio);
+      const sha256 = computeBufferSha256(result.audio);
+      const contentType = contentTypeForExtension(outputFormat);
+
+      const audioUrl = mediaServingUrl(baseUrl, classroomId, relPath);
+      const generatedAt = new Date().toISOString();
+      const textHash = computeTextHash(speechAction.text);
+      const versionRecord: TTSVersionRecord = {
+        versionNo: nextVersion,
+        audioUrl,
+        textHash,
+        generatedAt,
+      };
+      const previousVersions = speechAction.tts?.versions ?? [];
+
+      speechAction.audioId = audioId;
+      speechAction.audioUrl = audioUrl;
+      const ttsMeta: TTSMetadata = {
+        schemaVersion: 1,
+        providerId,
+        model: voice, // The provider model is implicit; voice identifies the model variant.
+        voice,
+        format: outputFormat,
+        ...(typeof speechAction.speed === 'number' ? { speed: speechAction.speed } : {}),
+        ...(teacherName ? { speakerName: teacherName } : {}),
+        textHash,
+        configVersion,
+        generatedAt,
+        currentVersion: nextVersion,
+        versions: [...previousVersions, versionRecord],
+      };
+      speechAction.tts = ttsMeta;
+      generatedCount += 1;
+      usedProviderId = providerId;
+      regenerated.push({
+        actionId: speechAction.id,
+        versionNo: nextVersion,
+        audioUrl,
+        textHash,
+        relativePath: relPath,
+        sha256,
+        contentType,
+      });
+      log.info(`Generated TTS [${providerId}]: ${relPath} (${result.audio.length} bytes)`);
+    };
+
+    // Phase 2 (concurrent): rolling pool of `concurrency` workers draining the
+    // shared `pending` queue. Any rejection propagates out of `runPass` (via
+    // Promise.all below), which the caller catches to cascade the WHOLE
+    // classroom onto the secondary provider — preserving the all-or-nothing
+    // primary→secondary contract. We do NOT swallow per-action errors here.
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < pending.length) {
+        const next = pending[cursor];
+        cursor += 1;
+        await synthesize(next);
+      }
+    };
+    const workers = Array.from(
+      { length: Math.min(concurrency, pending.length) },
+      () => worker(),
+    );
+    await Promise.all(workers);
   };
 
   try {
