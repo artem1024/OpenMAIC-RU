@@ -764,14 +764,17 @@ export async function generateTTSForClassroom(
   // otherwise a stable "default" placeholder. Wave 2 may inject a real value.
   const configVersion = process.env.AI_GATEWAY_COMMIT?.trim() || 'default';
 
-  // Bounded concurrency for TTS synthesis. The downstream media-gateway
-  // enforces a global sliding-window RPM limit (TTS_RPM_LIMIT, ~20) and will
-  // return 429 if exceeded; staying a few under it (3 concurrent × ~4-8s/call)
-  // avoids retries while turning the previously fully-serial loop into a ~3x
-  // speedup. Configurable via TTS_GEN_CONCURRENCY (clamped 1..8, default 3).
+  // Bounded concurrency for TTS synthesis. This parallelizes the previously
+  // fully-serial loop, but it MUST stay under the real Vertex Gemini-TTS quota:
+  // the media-gateway forwards to Vertex, whose TTS quota is low (~8-12 RPM).
+  // If exceeded, Vertex returns 429 RESOURCE_EXHAUSTED, the gateway exhausts
+  // retries, and the WHOLE classroom cascades to edge-tts — a noticeably worse
+  // Russian voice. Keep this low and keep media-gateway TTS_RPM_LIMIT at/under
+  // the Vertex quota. Configurable via TTS_GEN_CONCURRENCY (clamped 1..8,
+  // default 2). The gateway's own RPM limiter is the hard backstop.
   const concurrency = (() => {
     const raw = Number.parseInt(process.env.TTS_GEN_CONCURRENCY ?? '', 10);
-    if (!Number.isFinite(raw)) return 3;
+    if (!Number.isFinite(raw)) return 2;
     return Math.min(8, Math.max(1, raw));
   })();
 
