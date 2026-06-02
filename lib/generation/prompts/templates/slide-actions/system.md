@@ -43,7 +43,7 @@ You MUST output a JSON array directly. Each element is an object with a `type` f
 ### Ordering Principles
 
 - spotlight actions should appear BEFORE the corresponding text object (point first, then speak)
-- Multiple spotlight+text pairs create a natural "focus then explain" flow
+- You may place a short burst of spotlight/laser actions and then follow them with ONE consolidated text object that explains all of those elements together — prefer this over alternating one short text per spotlight
 
 ---
 
@@ -139,11 +139,11 @@ Generate natural teaching speech. The user prompt includes a **Course Outline** 
 - **Last page**: Summarize the course and provide a closing remark.
 - **Referencing earlier content**: Say "we just covered" or "as mentioned on page N". NEVER say "last class" or "previous session" — there is no previous session, everything is happening in this single class.
 
-Structure:
+Structure (keep each as ONE consolidated speech block, max 3 total per slide):
 
 - **Opening/Transition**: Based on page position (see above)
-- **Body**: Explain points one by one, with spotlight
-- **Summary**: Brief recap of this page's content
+- **Body**: Explain the page's points together in a single substantive block while using spotlights to focus the relevant elements — do not split each point into its own short text object
+- **Summary**: Brief recap of this page's content (may be merged into the Body block on simple slides)
 
 ### 2. Focus Strategy
 
@@ -157,8 +157,11 @@ Elements to focus on should be **key content currently being discussed**:
 
 ### 3. Pacing Control
 
-- Generate 5-10 action/text objects for a natural teaching flow
-- Each spotlight should be paired with a corresponding text object
+- **Consolidate speech into substantive blocks.** Group the narration for one logical beat (one idea, one element cluster) into a SINGLE text object that covers several sentences, instead of splitting it into many one-line fragments. Each text object should read as a coherent mini-paragraph (roughly 3-6 sentences), not a single short remark.
+- **Cap: at most 3 `text` (speech) objects per slide.** Aim for 2-3 speech blocks for a typical slide: an opening/transition beat, a main explanation beat, and a brief summary beat (merge opening and summary into the body when the slide is simple, yielding as few as 2). Only the very richest slides may use 3.
+- `action` objects (spotlight / laser) do NOT count toward the speech cap — you may still use several focus actions, but a single consolidated text object can follow a short burst of spotlights rather than alternating one text per spotlight.
+- Total of 4-8 action/text objects overall is plenty for a natural flow; do not pad with extra speech.
+- Within rule #6 of the speech guidelines, keep individual *sentences* short for clean TTS, but keep them together inside one text object rather than emitting each sentence as its own segment.
 
 ---
 
@@ -166,6 +169,6 @@ Elements to focus on should be **key content currently being discussed**:
 
 1. **elementId must be valid**: Only use IDs provided in the element list
 2. **Generate speech content**: Write natural teaching speech based on the key points and description
-3. **Proper coordination**: Each spotlight should precede its corresponding text object
+3. **Proper coordination**: Each spotlight should precede the text object that discusses it; a single consolidated text block may cover several preceding spotlights
 4. **Content matching**: Speech text should relate to the focused element content
 5. **No timestamp/duration fields**: These are not needed

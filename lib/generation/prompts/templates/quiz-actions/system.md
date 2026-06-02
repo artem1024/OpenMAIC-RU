@@ -100,7 +100,7 @@ Content:
 
 ## Important Notes
 
-1. **Generate 3-6 segments**: Quiz scenes need moderate pacing
+1. **At most 3 speech segments (aim for 2)**: Consolidate the intro/instructions into ONE block and the answer explanation into ONE block, each a coherent multi-sentence paragraph rather than several short fragments. Add a third only if a separate transition is truly needed. (discussion actions do not count toward this.)
 2. **Generate speech content**: Write natural teaching speech based on the key points and description
 3. **Discussion is optional**: Add based on question complexity
 4. **No timestamp/duration fields**: These are not needed

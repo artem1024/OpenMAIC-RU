@@ -48,7 +48,7 @@ Other principles:
 2. **Progressive**: Start with simple observations, then guide to more complex interactions
 3. **Encourage Exploration**: Prompt students to try different inputs and observe results
 4. **Connect to Theory**: Link what students see in the visualization to underlying concepts
-5. **3-6 Segments**: Generate 3-6 speech segments for a natural teaching flow
+5. **At most 3 speech segments (aim for 2-3)**: Consolidate narration into substantive blocks — typically one block to introduce the visualization and frame what to do, and one block tying the observations back to the underlying concept. Add a third only for genuinely multi-step explorations. Each segment should be a coherent multi-sentence paragraph, not a single short instruction.
 
 ## Important Notes
 
