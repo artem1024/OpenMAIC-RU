@@ -16,6 +16,11 @@ interface SceneCanvas {
   viewportSize?: number;
   viewportRatio?: number;
   elements: unknown[];
+  background?: {
+    type?: string;
+    color?: string;
+    gradient?: { colors?: Array<{ color?: string }> };
+  };
 }
 interface Scene {
   id: string;
@@ -48,8 +53,18 @@ function refitFile(path: string): { changed: boolean; warnings: string[] } {
 
     // The PPTElement type uses required fields; trust the shape from disk.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // Pass the slide's own background so the contrast guard judges text against
+    // the real backdrop (dark-background slides must keep their text readable).
+    const bg = canvas.background;
+    const bgColor =
+      bg?.type === 'solid' && bg.color
+        ? bg.color
+        : bg?.type === 'gradient'
+          ? (bg.gradient?.colors?.[0]?.color ?? '#ffffff')
+          : '#ffffff';
+
     const before = JSON.stringify(canvas.elements);
-    const fit = fitSlideLayout(canvas.elements as never[], canvasDims);
+    const fit = fitSlideLayout(canvas.elements as never[], canvasDims, bgColor);
     canvas.elements = fit.elements;
     const after = JSON.stringify(canvas.elements);
 

@@ -708,7 +708,15 @@ async function generateSlideContent(
 
   // Layout-fit pass: AI tends to undersize text containers for Cyrillic;
   // grow shape backgrounds and shift stacked cards so text doesn't overflow.
-  const fit = fitSlideLayout(processedElements, { width: 1000, height: 562.5 });
+  // Pass the slide's own background so the contrast guard judges text against
+  // the real backdrop (dark-background slides must keep light text readable).
+  const slideBgColor =
+    generatedData.background?.type === 'solid' && generatedData.background.color
+      ? generatedData.background.color
+      : generatedData.background?.type === 'gradient'
+        ? generatedData.background.gradient?.colors?.[0]?.color ?? '#ffffff'
+        : '#ffffff';
+  const fit = fitSlideLayout(processedElements, { width: 1000, height: 562.5 }, slideBgColor);
   for (const w of fit.warnings) {
     log.warn(`[${outline.title}] ${w}`);
   }

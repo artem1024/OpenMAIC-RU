@@ -68,6 +68,11 @@ Layout note: render the depth block as its own text element (typically below the
 }
 ```
 
+> **Contrast rule:** the `background` color and every text color must contrast.
+> A light background (default) → dark text. A dark background (e.g. `#111827`,
+> `#1e293b`) → all text (titles included) must be light (e.g. `#f8fafc`). Never
+> dark-on-dark or light-on-light. See P0 checklist item 4b.
+
 **Element Layering**: Elements render in array order. Later elements appear on top. Place background shapes before text elements.
 
 ---
@@ -960,6 +965,7 @@ Before outputting JSON, verify:
 2. ✓ All text elements pass width calculation: `char_count ≤ (width - 20) / font_size`
 3. ✓ Aligned elements have matching center points (< 2px difference)
 4. ✓ All elements are within canvas margins (50px from each edge)
+4b. ✓ **Text–background contrast (readability — CRITICAL)**: Every text color MUST clearly contrast its backdrop — the slide `background` color, or the shape the text sits on. NEVER dark text (e.g. `#1f2937`, `#333`, `#0f172a`) on a dark background, and NEVER light/white text on a light background. If you choose a dark slide `background` (e.g. `#111827`, `#1e293b`), then ALL text `defaultColor` AND every inline `color:` (titles included) MUST be light (e.g. `#f8fafc`, `#e2e8f0`, `#cbd5e1`). On a light background use dark text. Target WCAG AA (≥ 4.5:1).
 {{#if imageElementEnabled}}
 5. ✓ Image element source IDs respect the available media list:
    - Image `src` ONLY uses image IDs from the assigned images list (e.g., "img_1", "img_2") — do NOT invent IDs or URLs

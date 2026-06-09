@@ -619,7 +619,7 @@ describe('fitSlideLayout', () => {
 
     expect(fittedTitle.defaultColor).toBe('#1f2937');
     expect(fittedTitle.content).toContain('color: #1f2937');
-    expect(warnings.some((w) => w.includes('low-contrast white text'))).toBe(true);
+    expect(warnings.some((w) => w.includes('low-contrast text'))).toBe(true);
   });
 
   test('P4 contrast guard: white title inside dark header stays white', () => {
@@ -660,6 +660,63 @@ describe('fitSlideLayout', () => {
 
     expect(fittedTitle.defaultColor).toBe('#334155');
     expect(fittedTitle.content).toContain('color: #334155');
+  });
+
+  test('contrast guard: dark title on a DARK slide background is lightened', () => {
+    const title = text(
+      'title',
+      60,
+      40,
+      880,
+      60,
+      '<p style="font-size: 32px; color: #1f2937;"><strong>Резюме</strong></p>',
+    );
+    title.defaultColor = '#1f2937';
+
+    const { elements, warnings } = fitSlideLayout([title], CANVAS, '#111827');
+    const fitted = elements.find((e) => e.id === 'title') as PPTTextElement;
+
+    expect(fitted.defaultColor).toBe('#f8fafc');
+    expect(fitted.content).toContain('color: #f8fafc');
+    expect(warnings.some((w) => w.includes('low-contrast text'))).toBe(true);
+  });
+
+  test('contrast guard: light text on a DARK slide background stays light', () => {
+    const body = text(
+      'body',
+      60,
+      200,
+      880,
+      60,
+      '<p style="font-size: 20px; color: #f1f5f9;">Читаемый текст на тёмном</p>',
+    );
+    body.defaultColor = '#f1f5f9';
+
+    const { elements } = fitSlideLayout([body], CANVAS, '#1e293b');
+    const fitted = elements.find((e) => e.id === 'body') as PPTTextElement;
+
+    expect(fitted.defaultColor).toBe('#f1f5f9');
+    expect(fitted.content).toContain('color: #f1f5f9');
+  });
+
+  test('contrast guard: dark text on a dark CARD is lightened (effective bg = card, not canvas)', () => {
+    const card = shape('card', 60, 180, 400, 200, '#0f172a');
+    const label = text(
+      'label',
+      80,
+      200,
+      360,
+      50,
+      '<p style="font-size: 24px; color: #1f2937;">Подпись на тёмной карточке</p>',
+    );
+    label.defaultColor = '#1f2937';
+
+    // Light slide background, but the text sits on a dark card → must lighten.
+    const { elements } = fitSlideLayout([card, label], CANVAS, '#ffffff');
+    const fitted = elements.find((e) => e.id === 'label') as PPTTextElement;
+
+    expect(fitted.defaultColor).toBe('#f8fafc');
+    expect(fitted.content).toContain('color: #f8fafc');
   });
 
   test('Б5 metrics — fitting slide returns zeroed metrics', () => {

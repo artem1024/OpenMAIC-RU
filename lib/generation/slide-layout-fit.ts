@@ -64,9 +64,16 @@ const BBOX_TOL = 3;
 // indicate real text/table/latex collisions that should retry generation.
 const GENERIC_OVERLAP_MIN_PX = 8;
 const GENERIC_OVERLAP_MIN_X_RATIO = 0.2;
-const LOW_CONTRAST_TEXT_COLOR = '#1f2937';
-const DARK_SHAPE_LUMINANCE_MAX = 0.25;
-const WHITEISH_RGB_MIN = 245;
+// Deterministic fallback text colors used by the contrast guard.
+const DARK_TEXT_COLOR = '#1f2937'; // readable on light backgrounds
+const LIGHT_TEXT_COLOR = '#f8fafc'; // readable on dark backgrounds
+// Recolor a text element only when its contrast vs the EFFECTIVE background
+// (the dark shape it sits on, or the slide canvas background) falls below this
+// ratio — i.e. clearly unreadable. Intentional mid-tones above this are kept.
+const RECOLOR_BELOW_CONTRAST = 3;
+// Default slide background assumed when the caller passes none (legacy behaviour
+// was "white-ish base"): keeps existing light-slide handling unchanged.
+const DEFAULT_SLIDE_BG = '#ffffff';
 
 export interface FitMetrics {
   /** Max element bottom over canvas.height, 0 when slide fits. */
@@ -279,53 +286,83 @@ function relativeLuminance({ r, g, b }: RgbColor): number {
   return 0.2126 * convert(r) + 0.7152 * convert(g) + 0.0722 * convert(b);
 }
 
-function isWhiteishColor(value?: string): boolean {
-  const color = parseCssColor(value);
-  return (
-    !!color &&
-    color.a > 0.5 &&
-    color.r >= WHITEISH_RGB_MIN &&
-    color.g >= WHITEISH_RGB_MIN &&
-    color.b >= WHITEISH_RGB_MIN
-  );
+/** WCAG contrast ratio between two opaque colors (1..21). */
+function contrastRatio(a: RgbColor, b: RgbColor): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
 }
 
-function isDarkShape(shape: PPTShapeElement): boolean {
-  if (shape.opacity !== undefined && shape.opacity < 0.6) return false;
-  const fill = parseCssColor(shape.fill);
-  return !!fill && fill.a > 0.5 && relativeLuminance(fill) < DARK_SHAPE_LUMINANCE_MAX;
+/** Readable text color for a given background: light on dark, dark on light. */
+function readableTextColor(bg: RgbColor): string {
+  return relativeLuminance(bg) < 0.4 ? LIGHT_TEXT_COLOR : DARK_TEXT_COLOR;
 }
 
-function isContainedInDarkShape(text: PPTTextElement, shapes: PPTShapeElement[]): boolean {
-  return shapes.some((shape) => isDarkShape(shape) && bboxContains(shape, text));
+/**
+ * Effective background a text element is rendered on: the TOPMOST opaque shape
+ * that wraps it (a card), else the slide canvas background. This is what the
+ * text's contrast must be judged against — not a fixed "light" assumption.
+ */
+function effectiveBackground(
+  text: PPTTextElement,
+  shapes: PPTShapeElement[],
+  canvasBg: RgbColor,
+): RgbColor {
+  let bg = canvasBg;
+  // shapes preserve element/z-order; a later (topmost) wrapping shape wins.
+  for (const shape of shapes) {
+    if (shape.opacity !== undefined && shape.opacity < 0.6) continue;
+    const fill = parseCssColor(shape.fill);
+    if (!fill || fill.a <= 0.5) continue;
+    if (bboxContains(shape, text)) bg = fill;
+  }
+  return bg;
 }
 
-function replaceWhiteInlineTextColors(content: string): string {
+/**
+ * Recolor inline `color:` styles that are unreadable against `bg` to a readable
+ * tone. Unlike the old version this is bidirectional (fixes dark-on-dark too),
+ * and leaves colors with adequate contrast untouched.
+ */
+function fixLowContrastInlineColors(content: string, bg: RgbColor): string {
   return content.replace(
     /(^|[;"'\s])color\s*:\s*(#[0-9a-f]{3,8}|rgba?\([^)]*\)|white)\s*(;?)/gi,
     (match, prefix: string, color: string, suffix: string) => {
-      if (!isWhiteishColor(color)) return match;
-      return `${prefix}color: ${LOW_CONTRAST_TEXT_COLOR}${suffix}`;
+      const parsed = parseCssColor(color);
+      if (!parsed || parsed.a <= 0.5) return match;
+      if (contrastRatio(parsed, bg) >= RECOLOR_BELOW_CONTRAST) return match;
+      return `${prefix}color: ${readableTextColor(bg)}${suffix}`;
     },
   );
 }
 
-function applyTextContrastGuard(elements: PPTElement[]): number {
+/**
+ * Guard text readability deterministically against the EFFECTIVE background
+ * (dark card or slide canvas background). Fixes both directions:
+ *   - light text on a light slide (legacy case), and
+ *   - dark text on a dark slide (the bug that hid titles on dark backgrounds).
+ */
+export function recolorLowContrastText(elements: PPTElement[], baseBackgroundColor: string): number {
   const sized = elements.filter(hasHeight);
   const shapes = sized.filter(isShape);
+  const canvasBg = parseCssColor(baseBackgroundColor) ??
+    parseCssColor(DEFAULT_SLIDE_BG)!;
   let changed = 0;
 
   for (const el of sized) {
     if (!isText(el)) continue;
-    if (isContainedInDarkShape(el, shapes)) continue;
+    const bg = effectiveBackground(el, shapes, canvasBg);
 
     let changedText = false;
-    if (isWhiteishColor(el.defaultColor)) {
-      el.defaultColor = LOW_CONTRAST_TEXT_COLOR;
+    const def = parseCssColor(el.defaultColor);
+    if (def && def.a > 0.5 && contrastRatio(def, bg) < RECOLOR_BELOW_CONTRAST) {
+      el.defaultColor = readableTextColor(bg);
       changedText = true;
     }
 
-    const nextContent = replaceWhiteInlineTextColors(el.content);
+    const nextContent = fixLowContrastInlineColors(el.content, bg);
     if (nextContent !== el.content) {
       el.content = nextContent;
       changedText = true;
@@ -675,6 +712,7 @@ function dedupeShapes(elements: PPTElement[]): { kept: PPTElement[]; dropped: nu
 export function fitSlideLayout(
   elements: PPTElement[],
   canvas: { width: number; height: number },
+  baseBackgroundColor: string = DEFAULT_SLIDE_BG,
 ): FitResult {
   const warnings: string[] = [];
   if (!elements || elements.length === 0) {
@@ -813,12 +851,14 @@ export function fitSlideLayout(
     e.height = Math.round(e.height);
   }
 
-  // Step 6c: fix high-risk contrast misses deterministically. The generator
-  // sometimes keeps white title text after moving it below a dark header.
-  const contrastFixes = applyTextContrastGuard(finalElements);
+  // Step 6c: fix high-risk contrast misses deterministically against the
+  // EFFECTIVE background (dark card or the slide canvas background). Covers
+  // light-on-light (generator left white title on the base slide) AND
+  // dark-on-dark (dark title color baked onto a dark-background slide).
+  const contrastFixes = recolorLowContrastText(finalElements, baseBackgroundColor);
   if (contrastFixes > 0) {
     warnings.push(
-      `slide-layout-fit: recolored ${contrastFixes} low-contrast white text element(s)`,
+      `slide-layout-fit: recolored ${contrastFixes} low-contrast text element(s)`,
     );
   }
 
